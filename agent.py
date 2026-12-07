@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import re
 import urllib.parse
 import requests
 from bs4 import BeautifulSoup
@@ -23,7 +24,7 @@ else:
 
 # 3. Your exact housing criteria
 USER_CRITERIA = """
-- Location: Very close to Aristotle University of Thessaloniki (AUTh) - e.g., Kamara, Rotonda, Saranta Ekklisies, Evaggelistria, Agias Sofias, or lower Ano Poli.
+- Location: Very close to Aristotle University of Thessaloniki (AUTh) - e.g., Kamara, Rotonda, Saranta Ekklisies, Evaggelistria, Agias Sofias, Center, or lower Ano Poli.
 - Property Type: Private room in a shared flat (furnished).
 - Budget: Ideally €200-€300/month, absolute maximum €450/month INCLUDING all bills (electricity, water, Wi-Fi, heating/common charges). Reject anything over €450 total.
 - Dates: Available starting around March 1, 2027 for 4 to 5 months (March through June 30 or July 31, 2027).
@@ -38,59 +39,99 @@ def send_telegram(message):
         "parse_mode": "HTML",
         "disable_web_page_preview": False
     }
-    requests.post(url, json=payload, timeout=15)
+    r = requests.post(url, json=payload, timeout=15)
+    print(f"Telegram status: {r.status_code}")
 
 def fetch_candidates():
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9"
+    }
     candidates = []
-    
-    # Search across student-focused portals & aggregators for Thessaloniki rooms
-    queries = [
-        'site:housinganywhere.com/room/ "Thessaloniki" "bills included"',
-        'site:spotahome.com/thessaloniki/for-rent:rooms',
-        'site:erasmusplay.com/en/thessaloniki/ "room"',
-        'site:uniplaces.com/accommodation/thessaloniki "bedroom"',
-        'site:roomsthessaloniki.gr'
+
+    # Source A: Direct crawl of Thessaloniki Erasmus/Student flatshare portals
+    direct_pages = [
+        ("ErasmusPlay Thessaloniki Flatshare", "https://erasmusplay.com/en/thessaloniki/flatshare-in-thessaloniki.html"),
+        ("DDEV Erasmus Flats Thessaloniki", "https://ddev.gr/"),
+        ("Rooms Thessaloniki", "https://www.roomsthessaloniki.gr/"),
+        ("Oikotrust Student Rooms", "https://www.oikotrust.gr/en/index.html"),
     ]
-    
-    for q in queries:
+
+    for source_name, page_url in direct_pages:
         try:
-            search_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
-            res = requests.get(search_url, headers=headers, timeout=15)
+            res = requests.get(page_url, headers=headers, timeout=15)
+            if res.status_code != 200:
+                print(f"{source_name} returned status {res.status_code}")
+                continue
             soup = BeautifulSoup(res.text, "html.parser")
-            for result in soup.select(".result"):
-                title_el = result.select_one(".result__a")
-                snippet_el = result.select_one(".result__snippet")
-                if not title_el:
-                    continue
-                link = title_el.get("href", "")
-                if "uddg=" in link:
-                    link = urllib.parse.unquote(link.split("uddg=")[1].split("&")[0])
+            
+            # Extract individual listing links if present, otherwise evaluate the page's current listings
+            found_sub_links = 0
+            for a in soup.find_all("a", href=True):
+                href = urllib.parse.urljoin(page_url, a["href"])
+                text = a.get_text(" ", strip=True)
+                if any(k in href.lower() for k in ["/room", "/apartment", "/property", "/flat", "thessaloniki/"]) and len(text) > 15:
+                    if href not in seen_urls and href != page_url:
+                        candidates.append({
+                            "title": f"[{source_name}] {text[:120]}",
+                            "snippet": text[:300],
+                            "url": href
+                        })
+                        found_sub_links += 1
+            
+            # Always include the main catalog snapshot if new items appear on it
+            page_text = soup.get_text(" ", strip=True)
+            snapshot_id = f"{page_url}#hash_{hash(page_text[:2000])}"
+            if found_sub_links == 0 and snapshot_id not in seen_urls:
+                candidates.append({
+                    "title": source_name,
+                    "snippet": page_text[:600],
+                    "url": page_url,
+                    "track_id": snapshot_id
+                })
+        except Exception as e:
+            print(f"Error fetching {source_name}: {e}")
+
+    # Source B: Bing RSS feed (never blocks GitHub Actions like HTML search pages do)
+    rss_queries = [
+        'site:housinganywhere.com "Thessaloniki" room',
+        'site:spotahome.com "Thessaloniki" room',
+        'site:uniplaces.com "Thessaloniki" bedroom',
+        '"Thessaloniki" "room" "bills included" rent euro'
+    ]
+    for q in rss_queries:
+        try:
+            rss_url = f"https://www.bing.com/search?q={urllib.parse.quote(q)}&format=rss"
+            res = requests.get(rss_url, headers=headers, timeout=15)
+            soup = BeautifulSoup(res.text, "xml")
+            for item in soup.find_all("item"):
+                link = item.link.get_text(strip=True) if item.link else ""
+                title = item.title.get_text(strip=True) if item.title else ""
+                desc = item.description.get_text(strip=True) if item.description else ""
                 if link.startswith("http") and link not in seen_urls:
                     candidates.append({
-                        "title": title_el.get_text(strip=True),
-                        "snippet": snippet_el.get_text(strip=True) if snippet_el else "",
+                        "title": title,
+                        "snippet": desc,
                         "url": link
                     })
-            time.sleep(2)
         except Exception as e:
-            print(f"Search error for {q}: {e}")
+            print(f"RSS error for {q}: {e}")
+
     return candidates
 
 def evaluate_listing(item):
-    # Fetch page text if accessible for deeper inspection
     page_text = ""
     try:
         r = requests.get(item["url"], headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
         if r.status_code == 200:
             soup = BeautifulSoup(r.text, "html.parser")
-            page_text = soup.get_text(" ", strip=True)[:3500]
+            page_text = soup.get_text(" ", strip=True)[:4000]
     except Exception:
         pass
 
     prompt = f"""
     You are an expert student housing assistant in Thessaloniki, Greece.
-    Evaluate whether this rental listing matches the student's requirements.
+    Evaluate whether this rental listing or portal snapshot contains rooms matching the student's requirements.
 
     STUDENT REQUIREMENTS:
     {USER_CRITERIA}
@@ -102,10 +143,10 @@ def evaluate_listing(item):
     Page Extract: {page_text}
 
     INSTRUCTIONS:
-    - Decide if this is a valid match (or strong potential match if exact March 2027 dates aren't listed yet, as long as price <= €450, near AUTh, furnished shared room, and bills included).
+    - Decide if this has a valid matching room (price <= €450/month, near AUTh, furnished room in a shared flat, bills included or likely included). Note: Many listings won't explicitly state March 2027 yet, so accept semester/flexible/monthly rooms that fit the budget, location, and room type.
     - Respond ONLY in valid JSON with this exact format:
-      {{"match": true, "price": "€XXX/mo", "location": "Neighborhood / distance to AUTh", "pros": "Short summary of bills, A/C, furniture", "deal_score": "1-10"}}
-    - If it violates the budget (> €450), is an entire expensive studio/apartment, or is far from AUTh, set "match": false.
+      {{"match": true, "price": "€XXX/mo", "location": "Neighborhood / street near AUTh", "pros": "Short summary of bills, A/C, furniture, and room details", "deal_score": "1-10"}}
+    - If it clearly exceeds €450/month, is an unfurnished whole apartment, or is far from AUTh, set "match": false.
     """
 
     try:
@@ -120,12 +161,14 @@ def evaluate_listing(item):
         return {"match": False}
 
 def main():
+    first_run = len(seen_urls) == 0
     candidates = fetch_candidates()
     print(f"Found {len(candidates)} new URLs to check.")
     matches_found = 0
 
-    for item in candidates[:15]:  # Check up to 15 new listings per run to stay well within free limits
-        seen_urls.add(item["url"])
+    for item in candidates[:15]:
+        track_key = item.get("track_id", item["url"])
+        seen_urls.add(track_key)
         verdict = evaluate_listing(item)
         if verdict.get("match"):
             matches_found += 1
@@ -139,7 +182,13 @@ def main():
             send_telegram(msg)
             time.sleep(1)
 
-    # Save updated history
+    if first_run:
+        send_telegram(
+            f"✅ <b>Thessaloniki Housing Agent is LIVE!</b>\n"
+            f"Scanned {len(candidates)} sources and sent {matches_found} matching rooms near AUTh. "
+            f"I will automatically check every 6 hours for new March 2027 rooms."
+        )
+
     with open(SEEN_FILE, "w") as f:
         json.dump(list(seen_urls), f, indent=2)
 
