@@ -7,9 +7,9 @@ from bs4 import BeautifulSoup
 from google import genai
 
 # 1. Load your secret keys from GitHub
-GEMINI_KEY = os.environ["GEMINI_API_KEY"]
-TG_TOKEN = os.environ["TELEGRAM_TOKEN"]
-TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+GEMINI_KEY = os.environ["GEMINI_API_KEY"].strip()
+TG_TOKEN = os.environ["TELEGRAM_TOKEN"].strip().removeprefix("bot")
+TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"].strip()
 
 client = genai.Client(api_key=GEMINI_KEY)
 
