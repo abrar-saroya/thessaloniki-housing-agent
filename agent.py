@@ -1,7 +1,6 @@
 import os
 import json
 import time
-import re
 import urllib.parse
 import requests
 from bs4 import BeautifulSoup
@@ -65,7 +64,6 @@ def fetch_candidates():
                 continue
             soup = BeautifulSoup(res.text, "html.parser")
             
-            # Extract individual listing links if present, otherwise evaluate the page's current listings
             found_sub_links = 0
             for a in soup.find_all("a", href=True):
                 href = urllib.parse.urljoin(page_url, a["href"])
@@ -79,7 +77,6 @@ def fetch_candidates():
                         })
                         found_sub_links += 1
             
-            # Always include the main catalog snapshot if new items appear on it
             page_text = soup.get_text(" ", strip=True)
             snapshot_id = f"{page_url}#hash_{hash(page_text[:2000])}"
             if found_sub_links == 0 and snapshot_id not in seen_urls:
@@ -92,7 +89,7 @@ def fetch_candidates():
         except Exception as e:
             print(f"Error fetching {source_name}: {e}")
 
-    # Source B: Bing RSS feed (never blocks GitHub Actions like HTML search pages do)
+    # Source B: Bing RSS feed using built-in html.parser
     rss_queries = [
         'site:housinganywhere.com "Thessaloniki" room',
         'site:spotahome.com "Thessaloniki" room',
@@ -103,11 +100,14 @@ def fetch_candidates():
         try:
             rss_url = f"https://www.bing.com/search?q={urllib.parse.quote(q)}&format=rss"
             res = requests.get(rss_url, headers=headers, timeout=15)
-            soup = BeautifulSoup(res.text, "xml")
+            soup = BeautifulSoup(res.text, "html.parser")
             for item in soup.find_all("item"):
-                link = item.link.get_text(strip=True) if item.link else ""
-                title = item.title.get_text(strip=True) if item.title else ""
-                desc = item.description.get_text(strip=True) if item.description else ""
+                link_tag = item.find("link")
+                title_tag = item.find("title")
+                desc_tag = item.find("description")
+                link = link_tag.get_text(strip=True) if link_tag else ""
+                title = title_tag.get_text(strip=True) if title_tag else ""
+                desc = desc_tag.get_text(strip=True) if desc_tag else ""
                 if link.startswith("http") and link not in seen_urls:
                     candidates.append({
                         "title": title,
@@ -151,7 +151,7 @@ def evaluate_listing(item):
 
     try:
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
         )
         raw = response.text.strip().removeprefix("```json").removesuffix("```").strip()
