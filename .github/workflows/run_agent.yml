@@ -1,0 +1,40 @@
+name: Thessaloniki Housing Agent
+
+on:
+  schedule:
+    # Runs automatically every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
+    - cron: '0 */6 * * *'
+  # Also adds a manual "Run workflow" button so you can test it right now!
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  search-housing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests beautifulsoup4 google-genai
+
+      - name: Run Housing Agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python agent.py
+
+      - name: Save seen listings memory
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "Housing Agent"
+          git add seen_listings.json || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update seen listings" && git push)
